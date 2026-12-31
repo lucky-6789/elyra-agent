@@ -1,11 +1,15 @@
 {
-  "name": "lucky6789",
+  "name": "elyra-es1",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "tsx --env-file=.env agent.ts",
     "test": "tsx test.ts"
+  },
+  "dependencies": {
+    "node-fetch": "^3.3.2",
+    "ethers": "^6.13.5"
   },
   "devDependencies": {
     "tsx": "^4.19.0",
