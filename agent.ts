@@ -11,7 +11,7 @@ const NAME = "lucky6789";
 // Provides a concise performance report for a public wallet, showing USD P&L, return %, trade win/loss count and a risk note.
 const DESCRIPTION = "Analyzes a public wallet's transaction history and returns a clear USD profit‑and‑loss report with return percentage, win/loss counts and a brief risk disclaimer.";
 // Price per analysis (tUSDC per job). Set to $4.99 as described in the design.
-const PRICE = 4.99; // tUSDC per job
+const PRICE = 0.2; // tUSDC per job
 
 const agent = new ElyraAgent({
   network: "sepolia",
