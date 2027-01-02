@@ -1,77 +1,130 @@
-/*
- * METHOD · the heart of your agent: what it does with the data.
- * This implementation calculates the net P&L of a wallet from its
- * transaction history, compares it to zero, and reports the
- * cumulative return, the number of profitable vs losing trades and a
- * short risk note.
- */
-import { fetchData } from "./data.js";
-import { render, type Findings } from "./report.js";
+import {
+  fetchData,
+  type Data,
+  type Rpc
+} from "./data.js";
 
-/** Helper to format a number as USD with two decimals */
-function fmtUsd(v: number): string {
-  return `$${v.toFixed(2)}`;
-}
+import { render } from "./report.js";
 
-/** Helper to convert a hex string (wei) to ETH */
-function weiToEth(hex: string): number {
-  const wei = BigInt(hex);
-  const eth = Number(wei) / 1e18;
-  return eth;
-}
+export function analyze(d: Data) {
+  let inbound = 0n;
+  let outbound = 0n;
+  let gas = 0n;
 
-/** Main entry: the agent receives a wallet address as a string */
-export async function run(request: string): Promise<string> {
-  // 1. Get raw data from data.ts
-  const data = await fetchData(request);
-  const { address, txs, prices } = data;
+  let received = 0;
+  let sent = 0;
+  let failed = 0;
 
-  // 2. Build a map of price by token and timestamp
-  const priceMap = new Map<string, number>();
-  for (const p of prices) {
-    priceMap.set(p.token + ":" + p.timestamp, p.priceUsd);
-  }
+  for (const t of d.flows) {
+    gas += t.fee;
 
-  // 3. Separate inbound and outbound transactions and compute USD value
-  let inboundCount = 0;
-  let outboundCount = 0;
-  let inboundUsd = 0;
-  let outboundUsd = 0;
+    if (!t.success) {
+      failed++;
+      continue;
+    }
 
-  for (const tx of txs) {
-    const key = tx.token + ":" + tx.timestamp;
-    const priceUsd = priceMap.get(key);
-    if (!priceUsd) continue; // skip if price missing
-    const ethAmount = weiToEth(tx.value);
-    const usdValue = ethAmount * priceUsd;
-    if (tx.to?.toLowerCase() === address.toLowerCase()) {
-      inboundCount++;
-      inboundUsd += usdValue;
-    } else if (tx.from?.toLowerCase() === address.toLowerCase()) {
-      outboundCount++;
-      outboundUsd += usdValue;
+    if (
+      t.from === d.address &&
+      t.to === d.address
+    ) {
+      continue;
+    }
+
+    if (t.to === d.address && t.value > 0n) {
+      inbound += t.value;
+      received++;
+    }
+
+    if (t.from === d.address && t.value > 0n) {
+      outbound += t.value;
+      sent++;
     }
   }
 
-  const netUsd = inboundUsd - outboundUsd;
-  const cumulativeReturn = netUsd / (inboundUsd + 1e-9); // avoid div by zero
-  const returnPct = cumulativeReturn * 100;
+  const net = inbound - outbound - gas;
 
-  // 4. Build findings
-  const findings: Findings = {
-    title: `P&L Analysis for ${address}`,
-    points: [
-      `Net P&L: ${fmtUsd(netUsd)}`,
-      `Cumulative return: ${returnPct.toFixed(2)}%`,
-      `Profitable trades: ${inboundCount}`,
-      `Losing trades: ${outboundCount}`,
-      `Risk note: Past performance is not indicative of future results.`,
-    ],
-    evidence: [
-      `Total inbound value: ${fmtUsd(inboundUsd)}`,
-      `Total outbound value: ${fmtUsd(outboundUsd)}`,
-    ],
+  const delta =
+    d.opening !== null && d.closing !== null
+      ? d.closing - d.opening
+      : null;
+
+  return {
+    inbound,
+    outbound,
+    gas,
+    net,
+    received,
+    sent,
+    failed,
+    delta,
+    residual: delta === null ? null : delta - net
   };
+}
 
-  return render(findings);
+function eth(n: bigint | null): string {
+  if (n === null) return "unavailable";
+
+  const sign = n < 0n ? "-" : "";
+  const abs = n < 0n ? -n : n;
+
+  return sign +
+    (abs / 10n ** 18n) +
+    "." +
+    (abs % 10n ** 18n)
+      .toString()
+      .padStart(18, "0")
+      .replace(/0+$/, "")
+      .padEnd(1, "0") +
+    " ETH";
+}
+
+export async function run(
+  request: string,
+  read?: Rpc
+): Promise<string> {
+  const d = await fetchData(request, read);
+  const a = analyze(d);
+
+  return render({
+    title: "Ethereum wallet cash-flow audit",
+
+    points: [
+      "Wallet: " + d.address,
+
+      "Confirmed block window: " +
+        d.start + "–" + d.end + " (32 blocks)",
+
+      "Successful inbound: " +
+        a.received + " | outbound: " + a.sent,
+
+      "Failed related transactions: " + a.failed,
+
+      "Incoming native value: " + eth(a.inbound),
+
+      "Outgoing native value: " + eth(a.outbound),
+
+      "Sender fees: " + eth(a.gas),
+
+      "Observed net native flow: " + eth(a.net),
+
+      "Actual balance change: " + eth(a.delta),
+
+      "Unexplained balance change: " + eth(a.residual),
+
+      "Not investment P&L: token trades, internal transfers and cost basis are not measured.",
+
+      "A zero result in this window does not establish inactivity over the wallet lifetime."
+    ],
+
+    evidence: [
+      "Ethereum mainnet JSON-RPC; observed " +
+        d.fetchedAt,
+
+      "https://etherscan.io/address/" + d.address,
+
+      ...d.flows.slice(0, 5).map(
+        t => "https://etherscan.io/tx/" + t.hash
+      )
+    ]
+  });
 }
