@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx --env-file=.env agent.ts",
-    "test": "tsx test.ts"
+    "test": "node --import tsx --test test.ts"
   },
   "dependencies": {
     "node-fetch": "^3.3.2",
