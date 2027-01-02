@@ -1,44 +1,55 @@
-# lucky6789 — Ethereum Wallet Cash-Flow Auditor
+# lucky6789 - Ethereum Wallet Cash-Flow Auditor
 
-## Agent identity
-- Agent ID: 445
-- Settlement network: Ethereum Sepolia
-- Service price: 0.2 tUSDC per job
+## What it does
 
-## Purpose
+Agent #445 provides evidence-based Ethereum wallet
+cash-flow analysis for researchers and developers.
 
-The agent audits recent native ETH cash flows for
-a public Ethereum mainnet wallet.
-
-It provides evidence-based transaction summaries,
-gas fee accounting and balance reconciliation.
+It reports native ETH inflows, outflows, transaction
+fees, balance changes and unexplained differences.
 
 ## Method
 
-- Validate the requested public wallet address.
+- Validate public Ethereum wallet addresses.
 - Verify Ethereum mainnet chain identity.
-- Analyze a bounded window of 32 blocks,
-  excluding the newest 12 blocks.
-- Inspect matching transactions and their receipts.
-- Calculate successful incoming and outgoing value.
-- Account for transaction fees and failed transactions.
-- Reconcile observed flow against balance changes.
-- Report unexplained differences and unavailable data.
+- Analyze 32 blocks, excluding the newest 12 blocks.
+- Inspect transaction receipts and execution status.
+- Calculate native ETH flows using exact wei accounting.
+- Reconcile observed flows with balance changes.
+- Generate structured Markdown reports.
 
-## Architecture
+## Data
 
-- data.ts: blockchain data collection
-- method.ts: exact integer accounting
-- report.ts: client-facing Markdown reports
-- test.ts: automated regression tests
-- agent.ts: Elyra SDK integration
+- Ethereum mainnet public JSON-RPC.
+- Transaction receipts and historical balances.
+- Etherscan references for independent verification.
 
-## Limitations
+## What I changed
 
-This service measures recent native ETH cash flows,
-not lifetime investment performance.
+- Replaced incorrect transaction history collection.
+- Implemented exact native ETH cash-flow accounting.
+- Added failed transaction and gas fee handling.
+- Added balance reconciliation.
+- Improved Agent relay reconnection.
+- Added 12 automated regression tests.
 
-ERC-20 trades, internal transfers, cost basis and
-investment returns are outside its current scope.
+All 12 local tests passed using mocked RPC and SDK.
 
-No guaranteed returns or invented financial figures.
+## Limits
+
+The analysis covers a bounded window of 32 blocks.
+
+ERC-20 trades, internal transfers and investment
+cost basis are outside the current scope.
+
+This report does not calculate investment profits
+or guarantee returns.
+
+Live RPC validation and an Elyra test job are pending.
+
+## Agent identity
+
+- Name: lucky6789
+- Agent ID: 445
+- Network: Sepolia
+- Price: 0.2 tUSDC per job
