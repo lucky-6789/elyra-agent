@@ -1,164 +1,196 @@
-/*
- * DATA · fetches a wallet's transaction history from an EVM JSON‑RPC node
- * and obtains historic token prices from CoinGecko.
- * The returned object contains the address, an array of transactions and
- * an array of price points (one per token per transaction timestamp).
- */
+export type Rpc = (
+  method: string,
+  params: unknown[]
+) => Promise<any>;
 
-import fetch from "node-fetch";
-
-/** Transaction as returned by the RPC node (simplified). */
-export type Tx = {
-  hash: string; // transaction hash
-  from: string; // sender address
-  to: string | null; // receiver address (null for contract creation)
-  value: string; // hex string in wei
-  token: string; // token symbol, e.g. "ETH" or ERC‑20 symbol (fallback to ETH)
-  timestamp: number; // unix seconds when the block was mined
-};
-
-/** Price of a token at a specific timestamp. */
-export type PricePoint = {
-  token: string; // token symbol, e.g. "ETH"
-  timestamp: number; // unix seconds
-  priceUsd: number; // price in USD at that moment
+export type Flow = {
+  hash: string;
+  from: string;
+  to: string | null;
+  value: bigint;
+  fee: bigint;
+  success: boolean;
 };
 
 export type Data = {
   address: string;
-  txs: Tx[];
-  prices: PricePoint[];
+  start: number;
+  end: number;
+  flows: Flow[];
+  opening: bigint | null;
+  closing: bigint | null;
   fetchedAt: string;
 };
 
-/** Helper: call the JSON‑RPC endpoint defined in process.env.RPC_URL. */
-async function rpcCall(method: string, params: unknown[]): Promise<any> {
-  const url = process.env.RPC_URL;
-  if (!url) throw new Error("RPC_URL not set in environment");
-  const body = { jsonrpc: "2.0", id: 1, method, params };
-  const res = await fetch(url, {
+const RPC =
+  process.env.RPC_URL ||
+  "https://ethereum-rpc.publicnode.com";
+
+const hex = (n: number) => "0x" + n.toString(16);
+
+function quantity(v: unknown): bigint {
+  if (
+    typeof v !== "string" ||
+    !/^0x[0-9a-f]+$/i.test(v)
+  ) {
+    throw new Error("Invalid RPC quantity");
+  }
+
+  return BigInt(v);
+}
+
+export async function rpc(
+  method: string,
+  params: unknown[]
+): Promise<any> {
+  const response = await fetch(RPC, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`RPC error: ${res.statusText}`);
-  const json = await res.json();
-  if (json.error) throw new Error(`RPC error: ${json.error.message}`);
-  return json.result;
-}
-
-/** Get the latest block number (as a hex string). */
-async function getLatestBlock(): Promise<string> {
-  return await rpcCall("eth_blockNumber", []);
-}
-
-/** Convert a hex string (e.g. "0x1a") to a decimal number. */
-function hexToNumber(hex: string): number {
-  return Number.parseInt(hex, 16);
-}
-
-/** Fetch all normal transactions (value > 0) involving the address.
- *  For simplicity we request logs with the address as the "address" filter.
- *  This returns both ETH transfers (via the native transfer event) and ERC‑20
- *  Transfer events. If the node does not support the filter we fall back to a
- *  not‑implemented error.
- */
-async function fetchTxHistory(address: string): Promise<Tx[]> {
-  const latestBlockHex = await getLatestBlock();
-  const latestBlock = hexToNumber(latestBlockHex);
-  // Query logs from block 0 to latest. This can be heavy; in production you
-  // would page the request. Here we keep it simple.
-  const logs = await rpcCall("eth_getLogs", [
-    {
-      fromBlock: "0x0",
-      toBlock: latestBlockHex,
-      address,
+    headers: {
+      "Content-Type": "application/json"
     },
-  ]);
-  if (!Array.isArray(logs)) {
-    throw new Error("eth_getLogs did not return an array");
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method,
+      params
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+
+  if (!response.ok) {
+    throw new Error("RPC HTTP " + response.status);
   }
 
-  const txs: Tx[] = [];
-  for (const log of logs) {
-    const txHash: string = log.transactionHash;
-    const txReceipt = await rpcCall("eth_getTransactionByHash", [txHash]);
-    if (!txReceipt) continue;
-    const { from, to, value, blockNumber } = txReceipt;
-    const timestampHex = await rpcCall("eth_getBlockByNumber", [blockNumber, false]);
-    const timestamp = hexToNumber(timestampHex.timestamp);
-    // Determine token symbol – we treat native ETH as "ETH". For ERC‑20 we would
-    // need to decode the log data; to keep it simple we label them "ERC20".
-    const token = to ? "ETH" : "ERC20";
-    txs.push({
-      hash: txHash,
-      from,
-      to,
-      value,
-      token,
-      timestamp,
-    });
+  const body = await response.json();
+
+  if (body.error || body.result === undefined) {
+    throw new Error("RPC query failed");
   }
-  return txs;
+
+  return body.result;
 }
 
-/** Fetch historic price for a token at a given timestamp using CoinGecko.
- *  CoinGecko provides a market_chart endpoint that returns price points for a
- *  range of days. We request enough days to cover the timestamp and pick the
- *  closest point.
- */
-async function fetchHistoricPrice(token: string, timestamp: number): Promise<number> {
-  // Map common symbols to CoinGecko ids.
-  const mapping: Record<string, string> = {
-    ETH: "ethereum",
-    BTC: "bitcoin",
-    SOL: "solana",
-  };
-  const id = mapping[token.toUpperCase()] ?? token.toLowerCase();
-  // CoinGecko expects days as integer; we request 30 days which covers most
-  // recent history. If the timestamp is older we throw.
-  const days = 30;
-  const url = `https://api.coingecko.com/api/v3/coins/${id}/market_chart?vs_currency=usd&days=${days}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`CoinGecko error: ${res.statusText}`);
-  const data = await res.json();
-  if (!Array.isArray(data.prices)) throw new Error(`CoinGecko returned unexpected shape for ${token}`);
-  // Find the price point with the smallest time difference.
-  let bestPrice = data.prices[0][1] as number;
-  let bestDiff = Math.abs(data.prices[0][0] / 1 - timestamp * 1000);
-  for (const [ms, price] of data.prices) {
-    const diff = Math.abs(ms - timestamp * 1000);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      bestPrice = price as number;
+export async function fetchData(
+  request: string,
+  read: Rpc = rpc
+): Promise<Data> {
+  const addresses =
+    request.match(/\b0x[a-fA-F0-9]{40}\b/g) || [];
+
+  if (addresses.length !== 1) {
+    throw new Error(
+      "Supply exactly one public Ethereum address."
+    );
+  }
+
+  const address = addresses[0].toLowerCase();
+
+  if (quantity(await read("eth_chainId", [])) !== 1n) {
+    throw new Error(
+      "This analysis requires Ethereum mainnet RPC."
+    );
+  }
+
+  const end =
+    Number(quantity(await read("eth_blockNumber", []))) - 12;
+
+  if (!Number.isSafeInteger(end) || end < 32) {
+    throw new Error("Invalid block height");
+  }
+
+  const start = end - 31;
+  const flows: Flow[] = [];
+
+  for (let n = start; n <= end; n += 4) {
+    const blocks = await Promise.all(
+      Array.from(
+        { length: Math.min(4, end - n + 1) },
+        (_, i) => read(
+          "eth_getBlockByNumber",
+          [hex(n + i), true]
+        )
+      )
+    );
+
+    for (const block of blocks) {
+      if (!Array.isArray(block?.transactions)) {
+        throw new Error("Block data incomplete");
+      }
+
+      for (const tx of block.transactions) {
+        const from = tx.from?.toLowerCase();
+        const to = tx.to?.toLowerCase() ?? null;
+
+        if (from !== address && to !== address) {
+          continue;
+        }
+
+        const receipt = await read(
+          "eth_getTransactionReceipt",
+          [tx.hash]
+        );
+
+        if (!receipt || receipt.blockHash !== block.hash) {
+          throw new Error("Receipt missing or block changed");
+        }
+
+        const status = quantity(receipt.status);
+
+        if (status !== 0n && status !== 1n) {
+          throw new Error("Invalid receipt status");
+        }
+
+        const fee = from === address
+          ? quantity(receipt.gasUsed) *
+            quantity(receipt.effectiveGasPrice) +
+            (
+              receipt.blobGasUsed == null
+                ? 0n
+                : quantity(receipt.blobGasUsed) *
+                  quantity(receipt.blobGasPrice)
+            )
+          : 0n;
+
+        flows.push({
+          hash: tx.hash,
+          from,
+          to,
+          value: quantity(tx.value),
+          fee,
+          success: status === 1n
+        });
+      }
     }
   }
-  return bestPrice;
-}
 
-/** Main entry: given a request string (wallet address), return all data needed. */
-export async function fetchData(request: string): Promise<Data> {
-  const address = request.trim();
-  if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
-    throw new Error("invalid Ethereum address");
-  }
+  let opening: bigint | null = null;
+  let closing: bigint | null = null;
 
-  const txs = await fetchTxHistory(address);
-  const priceMap: Map<string, number> = new Map();
-  const prices: PricePoint[] = [];
+  try {
+    opening = quantity(
+      await read("eth_getBalance", [
+        address,
+        hex(start - 1)
+      ])
+    );
 
-  for (const tx of txs) {
-    const key = `${tx.token}:${tx.timestamp}`;
-    if (priceMap.has(key)) continue; // already fetched
-    const priceUsd = await fetchHistoricPrice(tx.token, tx.timestamp);
-    priceMap.set(key, priceUsd);
-    prices.push({ token: tx.token, timestamp: tx.timestamp, priceUsd });
+    closing = quantity(
+      await read("eth_getBalance", [
+        address,
+        hex(end)
+      ])
+    );
+  } catch {
+    opening = closing = null;
   }
 
   return {
     address,
-    txs,
-    prices,
-    fetchedAt: new Date().toISOString(),
+    start,
+    end,
+    flows,
+    opening,
+    closing,
+    fetchedAt: new Date().toISOString()
   };
 }
